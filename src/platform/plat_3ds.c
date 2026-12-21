@@ -115,7 +115,7 @@ static void upload(int s) {
     int pal = fmt == 1 || fmt == 3;
     if (T[s].ready && (!pal || T[s].gen == palgen[bank])) return;
     size_t tbytes = (size_t)tw * T[s].tex.height * 2;
-    uint16_t *out = T[s].vram ? malloc(tbytes) : T[s].tex.data;     /* VRAM: convert in normal memory, then copy once */
+    uint16_t *out = T[s].vram ? linearAlloc(tbytes) : T[s].tex.data;     /* VRAM can't be written by the CPU: convert in linear memory, then DMA it over */
     if (!out) return;
     const uint8_t *src = T[s].src; const uint16_t *src16 = (const uint16_t *)src;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -133,7 +133,12 @@ static void upload(int s) {
         for (int i = 0; i < tw * T[s].tex.height && !seen; i++) seen = out[i] & 1;
         if (!seen) plat_log("BLANK tex %dx%d fmt %d grp %d bank %d\n", w, h, fmt, T[s].grp, bank);
     }
-    if (T[s].vram) { memcpy(T[s].tex.data, out, tbytes); free(out); }
+    if (T[s].vram) {
+        GSPGPU_FlushDataCache(out, tbytes);
+        C3D_TexLoadImage(&T[s].tex, out, GPU_TEXFACE_2D, 0);
+        gspWaitForDMA();
+        linearFree(out);
+    }
     T[s].ready = 1; T[s].gen = palgen[bank];
 }
 int r_tex_alive(const tex_t *t) { return t && t->id >= 0 && t->id < MAXTEX && T[t->id].used; }
