@@ -1,0 +1,28 @@
+name: 3DS compile check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile game code for 3DS
+        shell: bash
+        run: |
+          CC=$DEVKITARM/bin/arm-none-eabi-gcc
+          FLAGS="-std=gnu11 -O2 -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft -D__3DS__ -Isrc"
+          mkdir -p obj
+          ok=0; bad=0
+          for f in src/game/*.c src/physics/*.c src/characters/*.c src/resources/*.c src/renderer/render_soft.c; do
+            if $CC $FLAGS -c "$f" -o "obj/$(basename "$f" .c).o" 2>>errors.txt; then
+              ok=$((ok+1))
+            else
+              bad=$((bad+1)); echo "FAILED: $f"
+            fi
+          done
+          echo "$ok files compiled, $bad failed"
+          grep -m 40 "error" errors.txt || true
+          test $bad -eq 0
