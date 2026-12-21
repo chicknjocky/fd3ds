@@ -17,7 +17,7 @@ jobs:
           ARCH="-march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft"
           FLAGS="$ARCH -std=gnu11 -O3 -ffunction-sections -D__3DS__ -Isrc -I$DEVKITPRO/libctru/include"
           mkdir -p obj
-          for f in src/game/*.c src/physics/*.c src/characters/*.c src/resources/*.c src/platform/plat_3ds.c; do
+          for f in src/game/*.c src/physics/*.c src/characters/*.c src/resources/*.c src/platform/*_3ds.c; do
             $CC $FLAGS -c "$f" -o "obj/$(basename "$f" .c).o"
           done
           $CC -specs=3dsx.specs $ARCH -Wl,--gc-sections obj/*.o -L$DEVKITPRO/libctru/lib -lcitro2d -lcitro3d -lctru -lm -o fpdc.elf
