@@ -80,7 +80,7 @@ int r_tex_load(tex_t *t, const void *data, size_t size) {
     while (s < MAXTEX && T[s].used) s++;
     int w = h[0], ht = h[1], fmt = h[2];
     size_t bytes = fmt == 3 ? (size_t)w * ht / 2 : (size_t)w * ht * (fmt == 1 ? 1 : 2);
-    if (s == MAXTEX || w > 1024 || ht > 1024 || bytes + 16 > size) return -1;
+    if (s == MAXTEX || w > 1024 || ht > 1024 || bytes + 16 > size) { plat_log("TEXFAIL slot %d %dx%d fmt %d size %u/%u\n", s, w, ht, fmt, (unsigned)bytes + 16, (unsigned)size); return -1; }
     if (!C3D_TexInit(&T[s].tex, pot(w), pot(ht), fmt == 4 ? GPU_RGBA4 : GPU_RGBA5551)) { plat_log("out of texture memory\n"); return -1; }
     T[s].src = malloc(bytes);
     if (!T[s].src) { C3D_TexDelete(&T[s].tex); return -1; }
@@ -107,6 +107,11 @@ static void upload(int s) {
         out[(y & ~7) * tw + (x & ~7) * 8 + m] = c;
     }
     C3D_TexFlush(&T[s].tex);
+    if (pal && !T[s].ready) {   /* diagnostic: a sheet whose palette makes it fully see-through */
+        int seen = 0;
+        for (int i = 0; i < tw * T[s].tex.height && !seen; i++) seen = out[i] & 1;
+        if (!seen) plat_log("BLANK tex %dx%d fmt %d grp %d bank %d\n", w, h, fmt, T[s].grp, bank);
+    }
     T[s].ready = 1; T[s].gen = palgen[bank];
 }
 int r_tex_alive(const tex_t *t) { return t && t->id >= 0 && t->id < MAXTEX && T[t->id].used; }
@@ -146,6 +151,7 @@ static void quad(int s, int u, int v, int uw, int vh, C2D_DrawParams *p, int fli
     C2D_DrawImage((C2D_Image){ &T[s].tex, &st }, p, &tint);
 }
 void r_sprite(const tex_t *t, int u, int v, int uw, int vh, float x, float y, float w, float h, int flip, uint32_t argb) {
+    if (t && !r_tex_alive(t)) { static int told; if (told++ < 8) plat_log("DRAW dead tex id %d\n", t->id); }
     if (!r_tex_alive(t) || w <= 0 || h <= 0 || x + OX >= 400 || x + w + OX <= 0 || y >= 240 || y + h <= 0) return;
     C2D_DrawParams p = { { x + OX, y, w, h }, { 0, 0 }, 0, 0 };
     quad(t->id, u, v, uw, vh, &p, flip, argb);
