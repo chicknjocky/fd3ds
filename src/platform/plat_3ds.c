@@ -10,7 +10,7 @@
 #include "../fp.h"
 #include "../game/ui.h"
 
-#define USE_VRAM 1   /* textures live in the GPU's own memory when there is room; set 0 if the picture looks wrong */
+#define USE_VRAM 0   
 #define DIR3DS "sdmc:/3ds/fpdc"
 #define OX ((400 - SCREEN_W) / 2.0f)   /* crop 426 -> 400 */
 u32 __stacksize__ = 256 * 1024;
