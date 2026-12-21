@@ -23,7 +23,7 @@ static char ring[6][100]; static int ring_n;
 static void con_on(void) { devoptab_list[STD_OUT] = con_dev; }
 static void con_off(void) { devoptab_list[STD_OUT] = &nul_dev; devoptab_list[STD_ERR] = &nul_dev; }
 static void show_ring(void) { for (int i = 0; i < 6; i++) { const char *l = ring[(ring_n + i) % 6]; if (*l) printf("%s", l); } }
-static uint64_t wait_us, nquad;   /* profiling: time blocked on the GPU, sprites drawn */
+static uint64_t wait_us, nquad, nup;   /* profiling: time blocked on the GPU, sprites drawn */
 int demo_letterbox = -1, demo_char = -1;   /* test-disc overrides game.c expects; unused here */
 
 void plat_init(void) {
@@ -228,7 +228,11 @@ int main(void) {
     while (aptMainLoop()) {
         plat_poll_input(&in);
         uint64_t a = plat_time_us();
+        static uint64_t lastit;
+        int ticks = (lastit && a - lastit > 24000) ? 2 : 1;     /* last frame took 2+ refreshes: catch the game up so it doesn't run in slow motion */
+        lastit = a; nup += ticks;
         game_update(&in);
+        if (ticks == 2) { input_t in2 = in; in2.pressed = in2.released = 0; game_update(&in2); }   /* a button press counts once */
         uint64_t b = plat_time_us();
         game_draw();
         uint64_t c = plat_time_us();
@@ -236,10 +240,10 @@ int main(void) {
         if (++frames == 60) {
             double sec = (double)(c - t) / 1e6;
             con_on(); consoleClear();
-            printf("fps %.1f  linear free %lu KB\n", 60 / sec, (unsigned long)(linearSpaceFree() / 1024));
+            printf("fps %.1f game %.1f/60  linear free %lu KB\n", 60 / sec, nup / sec, (unsigned long)(linearSpaceFree() / 1024));
             printf("ms/frame: update %.1f draw %.1f (gpu wait %.1f)\n", upd / 60e3, drw / 60e3, wait_us / 60e3);
             printf("sprites/frame %lu  tex conversions/frame %.1f (%.1f ms)\n", (unsigned long)(nquad / 60), up_n / 60.0, up_us / 60e3);
-            up_us = up_n = 0;
+            up_us = up_n = nup = 0;
             { static const char *nm[] = { "par", "plat", "player", "layers", "obj", "gimmick", "cam", "res", "draw" };
               for (int i = 0; i <= PS_DRAW; i++) { printf("%s %.1f%s", nm[i], prof_acc[i] / 60e3, i == 3 ? "\n" : "  "); }
               printf("\n");
