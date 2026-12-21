@@ -10,6 +10,7 @@
 #include "../fp.h"
 #include "../game/ui.h"
 
+#define USE_VRAM 1   /* textures live in the GPU's own memory when there is room; set 0 if the picture looks wrong */
 #define DIR3DS "sdmc:/3ds/fpdc"
 #define OX ((400 - SCREEN_W) / 2.0f)   /* crop 426 -> 400 */
 u32 __stacksize__ = 256 * 1024;
@@ -84,7 +85,7 @@ int plat_save_read(void *d, size_t max) {
 
 /* ---- renderer: paletted textures are expanded to 16-bit on first draw ---- */
 #define MAXTEX 192
-static struct { C3D_Tex tex; int used, ready, w, h, fmt, grp; uint8_t *src; uint32_t gen; } T[MAXTEX];
+static struct { C3D_Tex tex; int used, ready, vram, w, h, fmt, grp; uint8_t *src; uint32_t gen; } T[MAXTEX];
 static uint16_t pals[4][256]; static uint32_t palgen[4];
 
 static int pot(int n) { int p = 8; while (p < n) p <<= 1; return p; }
@@ -97,7 +98,9 @@ int r_tex_load(tex_t *t, const void *data, size_t size) {
     int w = h[0], ht = h[1], fmt = h[2];
     size_t bytes = fmt == 3 ? (size_t)w * ht / 2 : (size_t)w * ht * (fmt == 1 ? 1 : 2);
     if (s == MAXTEX || w > 1024 || ht > 1024 || bytes + 16 > size) { plat_log("TEXFAIL slot %d %dx%d fmt %d size %u/%u\n", s, w, ht, fmt, (unsigned)bytes + 16, (unsigned)size); return -1; }
-    if (!C3D_TexInit(&T[s].tex, pot(w), pot(ht), fmt == 4 ? GPU_RGBA4 : GPU_RGBA5551)) { plat_log("out of texture memory\n"); return -1; }
+    GPU_TEXCOLOR gf = fmt == 4 ? GPU_RGBA4 : GPU_RGBA5551;
+    T[s].vram = USE_VRAM && C3D_TexInitVRAM(&T[s].tex, pot(w), pot(ht), gf);
+    if (!T[s].vram && !C3D_TexInit(&T[s].tex, pot(w), pot(ht), gf)) { plat_log("out of texture memory\n"); return -1; }
     T[s].src = malloc(bytes);
     if (!T[s].src) { C3D_TexDelete(&T[s].tex); return -1; }
     memcpy(T[s].src, d + 16, bytes);
@@ -111,7 +114,9 @@ static void upload(int s) {
     int bank = fmt == 3 ? (T[s].grp / 16) & 3 : T[s].grp & 3;
     int pal = fmt == 1 || fmt == 3;
     if (T[s].ready && (!pal || T[s].gen == palgen[bank])) return;
-    uint16_t *out = T[s].tex.data;
+    size_t tbytes = (size_t)tw * T[s].tex.height * 2;
+    uint16_t *out = T[s].vram ? malloc(tbytes) : T[s].tex.data;     /* VRAM: convert in normal memory, then copy once */
+    if (!out) return;
     const uint8_t *src = T[s].src; const uint16_t *src16 = (const uint16_t *)src;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
         int i = y * w + x; uint16_t c;
@@ -122,12 +127,13 @@ static void upload(int s) {
         int m = (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3;   /* 8x8 Morton tiles */
         out[(y & ~7) * tw + (x & ~7) * 8 + m] = c;
     }
-    C3D_TexFlush(&T[s].tex);
+    if (!T[s].vram) C3D_TexFlush(&T[s].tex);
     if (pal && !T[s].ready) {   /* diagnostic: a sheet whose palette makes it fully see-through */
         int seen = 0;
         for (int i = 0; i < tw * T[s].tex.height && !seen; i++) seen = out[i] & 1;
         if (!seen) plat_log("BLANK tex %dx%d fmt %d grp %d bank %d\n", w, h, fmt, T[s].grp, bank);
     }
+    if (T[s].vram) { memcpy(T[s].tex.data, out, tbytes); free(out); }
     T[s].ready = 1; T[s].gen = palgen[bank];
 }
 int r_tex_alive(const tex_t *t) { return t && t->id >= 0 && t->id < MAXTEX && T[t->id].used; }
