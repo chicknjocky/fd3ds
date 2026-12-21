@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <sys/iosupport.h>
 #include <sys/stat.h>
 #include "../fp.h"
 #include "../game/ui.h"
@@ -13,11 +14,22 @@
 #define OX ((400 - SCREEN_W) / 2.0f)   /* crop 426 -> 400 */
 u32 __stacksize__ = 256 * 1024;
 static C3D_RenderTarget *top;
+/* the game printf()s every animation: send that nowhere, and show only our own stats and real errors */
+static const devoptab_t *con_dev;
+static ssize_t nul_write(struct _reent *r, void *fd, const char *s, size_t n) { (void)r; (void)fd; (void)s; return n; }
+static devoptab_t nul_dev = { .name = "nul", .structSize = 0, .write_r = nul_write };
+static char ring[6][100]; static int ring_n;
+static void con_on(void) { devoptab_list[STD_OUT] = con_dev; }
+static void con_off(void) { devoptab_list[STD_OUT] = &nul_dev; devoptab_list[STD_ERR] = &nul_dev; }
+static void show_ring(void) { for (int i = 0; i < 6; i++) { const char *l = ring[(ring_n + i) % 6]; if (*l) printf("%s", l); } }
+static uint64_t wait_us, nquad;   /* profiling: time blocked on the GPU, sprites drawn */
 int demo_letterbox = -1, demo_char = -1;   /* test-disc overrides game.c expects; unused here */
 
 void plat_init(void) {
     gfxInitDefault();
     consoleInit(GFX_BOTTOM, NULL);
+    con_dev = devoptab_list[STD_OUT];
+    con_off();
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     C2D_Init(8192);
     C2D_Prepare();
@@ -25,7 +37,11 @@ void plat_init(void) {
     top = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT);
     mkdir(DIR3DS, 0777);
 }
-void plat_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vprintf(fmt, a); va_end(a); }
+void plat_log(const char *fmt, ...) {
+    char b[100]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
+    if (strstr(b, "TEXFAIL") || strstr(b, "BLANK") || strstr(b, "DRAW") || strstr(b, "missing") || strstr(b, "no sound") || strstr(b, "out of"))
+        snprintf(ring[ring_n++ % 6], sizeof ring[0], "%.98s", b);
+}
 uint64_t plat_time_us(void) { return (uint64_t)(svcGetSystemTick() / CPU_TICKS_PER_USEC); }
 void plat_poll_input(input_t *in) {
     static uint32_t prev;
@@ -125,7 +141,9 @@ int r_pal_load(const void *data, size_t size) {
     memcpy(pals[g], d + 8, 512); palgen[g]++; return 0;
 }
 void r_begin(void) {
+    uint64_t w0 = plat_time_us();
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    wait_us += plat_time_us() - w0;
     C2D_TargetClear(top, C2D_Color32(0, 0, 0, 255));
     C2D_SceneBegin(top);
 }
@@ -143,6 +161,7 @@ void r_set_xscale(float s) { xsc = s; }
 float r_get_xscale(void) { return xsc; }
 
 static void quad(int s, int u, int v, int uw, int vh, C2D_DrawParams *p, int flip, uint32_t argb) {
+    nquad++;
     upload(s);
     float tw = T[s].tex.width, th = T[s].tex.height;
     Tex3DS_SubTexture st = { uw, vh, u / tw, 1 - v / th, (u + uw) / tw, 1 - (v + vh) / th };
@@ -174,19 +193,27 @@ int main(void) {
     plat_init();
     r_init(); snd_init_fp();
     if (game_init() < 0) {
-        printf("DATA MISSING in " DIR3DS "\nSTART to exit\n");
+        con_on(); show_ring(); printf("DATA MISSING in " DIR3DS "\nSTART to exit\n"); fflush(stdout);
         while (aptMainLoop()) { hidScanInput(); if (hidKeysDown() & KEY_START) break; gspWaitForVBlank(); }
         plat_quit();
     }
-    input_t in; uint64_t t = plat_time_us(); int frames = 0;
+    input_t in; uint64_t t = plat_time_us(), upd = 0, drw = 0; int frames = 0;
     while (aptMainLoop()) {
         plat_poll_input(&in);
+        uint64_t a = plat_time_us();
         game_update(&in);
+        uint64_t b = plat_time_us();
         game_draw();
+        uint64_t c = plat_time_us();
+        upd += b - a; drw += c - b;
         if (++frames == 60) {
-            uint64_t n = plat_time_us();
-            printf("fps %.1f  linear free %lu KB\n", 60e6 / (double)(n - t), (unsigned long)(linearSpaceFree() / 1024));
-            t = n; frames = 0;
+            double sec = (double)(c - t) / 1e6;
+            con_on(); consoleClear();
+            printf("fps %.1f  linear free %lu KB\n", 60 / sec, (unsigned long)(linearSpaceFree() / 1024));
+            printf("ms/frame: update %.1f draw %.1f (gpu wait %.1f)\n", upd / 60e3, drw / 60e3, wait_us / 60e3);
+            printf("sprites/frame %lu\n", (unsigned long)(nquad / 60));
+            show_ring(); fflush(stdout); con_off();
+            t = c; frames = 0; upd = drw = wait_us = nquad = 0;
         }
     }
     plat_quit();
