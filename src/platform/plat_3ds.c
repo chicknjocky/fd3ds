@@ -13,6 +13,7 @@
 #define OX ((400 - SCREEN_W) / 2.0f)   /* crop 426 -> 400 */
 u32 __stacksize__ = 256 * 1024;
 static C3D_RenderTarget *top;
+int demo_letterbox = -1, demo_char = -1;   /* test-disc overrides game.c expects; unused here */
 
 void plat_init(void) {
     gfxInitDefault();
