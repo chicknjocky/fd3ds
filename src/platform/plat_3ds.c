@@ -10,7 +10,7 @@
 #include "../fp.h"
 #include "../game/ui.h"
 
-#define USE_VRAM 0   
+#define USE_VRAM 0   /* textures live in the GPU's own memory when there is room; set 0 if the picture looks wrong */
 #define DIR3DS "sdmc:/3ds/fpdc"
 #define OX ((400 - SCREEN_W) / 2.0f)   /* crop 426 -> 400 */
 u32 __stacksize__ = 256 * 1024;
@@ -89,7 +89,11 @@ static struct { C3D_Tex tex; int used, ready, vram, w, h, fmt, grp; uint8_t *src
 static uint16_t pals[4][256]; static uint32_t palgen[4];
 
 static int pot(int n) { int p = 8; while (p < n) p <<= 1; return p; }
-int r_init(void) { return 0; }
+static uint8_t MX[64], MY[64];            /* position inside an 8x8 Morton tile */
+int r_init(void) {
+    for (int j = 0; j < 64; j++) { MX[j] = (j & 1) | ((j >> 2) & 1) << 1 | ((j >> 4) & 1) << 2; MY[j] = ((j >> 1) & 1) | ((j >> 3) & 1) << 1 | ((j >> 5) & 1) << 2; }
+    return 0;
+}
 int r_tex_load(tex_t *t, const void *data, size_t size) {
     const uint8_t *d = data; uint16_t h[6]; int s = 0;
     if (size < 16 || memcmp(d, "FPTX", 4)) return -1;
@@ -109,23 +113,33 @@ int r_tex_load(tex_t *t, const void *data, size_t size) {
     t->id = s; t->w = w; t->h = ht; t->srcw = h[3]; t->srch = h[4];
     return 0;
 }
+static uint64_t up_us, up_n;              /* profiling: time spent converting textures */
 static void upload(int s) {
     int w = T[s].w, h = T[s].h, fmt = T[s].fmt, tw = T[s].tex.width;
     int bank = fmt == 3 ? (T[s].grp / 16) & 3 : T[s].grp & 3;
     int pal = fmt == 1 || fmt == 3;
     if (T[s].ready && (!pal || T[s].gen == palgen[bank])) return;
+    uint64_t t0 = plat_time_us();
     size_t tbytes = (size_t)tw * T[s].tex.height * 2;
     uint16_t *out = T[s].vram ? linearAlloc(tbytes) : T[s].tex.data;     /* VRAM can't be written by the CPU: convert in linear memory, then DMA it over */
     if (!out) return;
     const uint8_t *src = T[s].src; const uint16_t *src16 = (const uint16_t *)src;
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-        int i = y * w + x; uint16_t c;
-        if (fmt == 3) { int v = (src[i / 2] >> ((i & 1) * 4)) & 15; c = v ? pals[bank][(T[s].grp % 16) * 16 + v] : 0; }
-        else if (fmt == 1) c = pals[bank][src[i]];
-        else c = src16[i];
-        c = fmt == 4 ? (uint16_t)(c << 4 | c >> 12) : (uint16_t)(c << 1 | c >> 15);
-        int m = (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3;   /* 8x8 Morton tiles */
-        out[(y & ~7) * tw + (x & ~7) * 8 + m] = c;
+    uint16_t lut[256]; const uint16_t *pb = pals[bank];
+    if (fmt == 1) for (int i = 0; i < 256; i++) lut[i] = (uint16_t)(pb[i] << 1 | pb[i] >> 15);
+    if (fmt == 3) { lut[0] = 0; for (int v = 1; v < 16; v++) { uint16_t c = pb[(T[s].grp % 16) * 16 + v]; lut[v] = (uint16_t)(c << 1 | c >> 15); } }
+    for (int by = 0; by < h; by += 8) for (int bx = 0; bx < w; bx += 8) {
+        uint16_t *blk = out + by * tw + bx * 8;
+        for (int j = 0; j < 64; j++) {
+            int x = bx + MX[j], y = by + MY[j]; uint16_t c = 0;
+            if (x < w && y < h) {
+                int i = y * w + x;
+                if (fmt == 1) c = lut[src[i]];
+                else if (fmt == 3) c = lut[(src[i >> 1] >> ((i & 1) * 4)) & 15];
+                else if (fmt == 4) { uint16_t k = src16[i]; c = (uint16_t)(k << 4 | k >> 12); }
+                else { uint16_t k = src16[i]; c = (uint16_t)(k << 1 | k >> 15); }
+            }
+            blk[j] = c;
+        }
     }
     if (!T[s].vram) C3D_TexFlush(&T[s].tex);
     if (pal && !T[s].ready) {   /* diagnostic: a sheet whose palette makes it fully see-through */
@@ -140,6 +154,7 @@ static void upload(int s) {
         linearFree(out);
     }
     T[s].ready = 1; T[s].gen = palgen[bank];
+    up_us += plat_time_us() - t0; up_n++;
 }
 int r_tex_alive(const tex_t *t) { return t && t->id >= 0 && t->id < MAXTEX && T[t->id].used; }
 static void drop(int s) { if (T[s].used) { C3D_TexDelete(&T[s].tex); free(T[s].src); T[s].used = 0; } }
@@ -149,6 +164,7 @@ int r_pal_load(const void *data, size_t size) {
     const uint8_t *d = data; uint16_t g;
     if (size < 520 || memcmp(d, "FPPL", 4)) return -1;
     memcpy(&g, d + 4, 2); if (g > 3) return -1;
+    if (!memcmp(pals[g], d + 8, 512)) return 0;     /* same palette again: nothing to redo */
     memcpy(pals[g], d + 8, 512); palgen[g]++; return 0;
 }
 void r_begin(void) {
@@ -222,7 +238,8 @@ int main(void) {
             con_on(); consoleClear();
             printf("fps %.1f  linear free %lu KB\n", 60 / sec, (unsigned long)(linearSpaceFree() / 1024));
             printf("ms/frame: update %.1f draw %.1f (gpu wait %.1f)\n", upd / 60e3, drw / 60e3, wait_us / 60e3);
-            printf("sprites/frame %lu\n", (unsigned long)(nquad / 60));
+            printf("sprites/frame %lu  tex conversions/frame %.1f (%.1f ms)\n", (unsigned long)(nquad / 60), up_n / 60.0, up_us / 60e3);
+            up_us = up_n = 0;
             show_ring(); fflush(stdout); con_off();
             t = c; frames = 0; upd = drw = wait_us = nquad = 0;
         }
