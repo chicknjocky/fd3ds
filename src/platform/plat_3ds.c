@@ -240,6 +240,10 @@ int main(void) {
             printf("ms/frame: update %.1f draw %.1f (gpu wait %.1f)\n", upd / 60e3, drw / 60e3, wait_us / 60e3);
             printf("sprites/frame %lu  tex conversions/frame %.1f (%.1f ms)\n", (unsigned long)(nquad / 60), up_n / 60.0, up_us / 60e3);
             up_us = up_n = 0;
+            { static const char *nm[] = { "par", "plat", "player", "layers", "obj", "gimmick", "cam", "res", "draw" };
+              for (int i = 0; i <= PS_DRAW; i++) { printf("%s %.1f%s", nm[i], prof_acc[i] / 60e3, i == 3 ? "\n" : "  "); }
+              printf("\n");
+              for (int i = 0; i < PS_N; i++) prof_acc[i] = prof_max[i] = 0; }
             show_ring(); fflush(stdout); con_off();
             t = c; frames = 0; upd = drw = wait_us = nquad = 0;
         }
