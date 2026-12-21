@@ -1,4 +1,4 @@
-/* 3DS platform + citro2d renderer. Sound is stubbed for now. */
+/* 3DS platform + citro2d renderer. Sound is in snd_3ds.c. */
 #include <3ds.h>
 #include <citro2d.h>
 #include <stdio.h>
@@ -163,26 +163,6 @@ void r_tint(float x, float y, float w, float h, uint32_t rgb) {
     blend(GPU_SRC_ALPHA, additive ? GPU_ONE : GPU_ONE_MINUS_SRC_ALPHA);
 }
 void r_fade(float a) { if (a > 0) r_rect(-OX, 0, 400, 240, (uint32_t)((a > 1 ? 1 : a) * 255) << 24); }
-
-/* ---- sound: silent for now ---- */
-void snd_init_fp(void) {}
-int  snd_load(const char *n) { (void)n; return -1; }
-void snd_play(int h, int v, int p) { (void)h; (void)v; (void)p; }
-void snd_unload(int h) { (void)h; }
-int  snd_mem_free_kb(void) { return -1; }
-int  snd_loop_start(int h, int v, int f) { (void)h; (void)v; (void)f; return -1; }
-void snd_loop_set(int c, int v, int f) { (void)c; (void)v; (void)f; }
-void snd_loop_end(int c) { (void)c; }
-void snd_stop_all(void) {}
-int  music_play(const char *n) { (void)n; return 0; }
-int  music_play_once(const char *n) { (void)n; return 0; }
-int  music_active(void) { return 0; }
-void music_update(void) {}
-void music_stop(void) {}
-void music_volume(int p) { (void)p; }
-int  music_serial(void) { return 0; }
-void music_pause(void) {}
-void music_resume(void) {}
 
 int main(void) {
     plat_init();
